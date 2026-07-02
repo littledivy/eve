@@ -2,10 +2,21 @@ import { describe, expect, it } from "vitest";
 
 import {
   accumulateTurnUsage,
+  getSessionTokenLimitViolation,
+  getSessionTokenUsage,
   getTurnUsageState,
   setTurnUsageState,
 } from "#harness/turn-tag-state.js";
 import type { HarnessSession } from "#harness/types.js";
+
+const ZERO_SESSION_USAGE = {
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  costUsd: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  sawCost: false,
+};
 
 function makeSession(state?: HarnessSession["state"]): HarnessSession {
   return {
@@ -27,7 +38,7 @@ describe("accumulateTurnUsage", () => {
     const next = accumulateTurnUsage({
       previous: undefined,
       turnId: "turn_0",
-      usage: { inputTokens: 10, outputTokens: 3, cachedInputTokens: 2 },
+      usage: { cacheReadTokens: 2, inputTokens: 10, outputTokens: 3 },
     });
 
     expect(next).toEqual({
@@ -36,18 +47,26 @@ describe("accumulateTurnUsage", () => {
       outputTokens: 3,
       cacheReadTokens: 2,
       cacheWriteTokens: 0,
+      costUsd: 0,
+      sawCost: false,
+      session: {
+        ...ZERO_SESSION_USAGE,
+        cacheReadTokens: 2,
+        inputTokens: 10,
+        outputTokens: 3,
+      },
     });
   });
 
-  it("accumulates cacheWriteTokens from inputTokenDetails", () => {
+  it("accumulates cache write tokens from normalized usage", () => {
     const next = accumulateTurnUsage({
       previous: undefined,
       turnId: "turn_0",
       usage: {
+        cacheReadTokens: 800,
+        cacheWriteTokens: 200,
         inputTokens: 1000,
         outputTokens: 50,
-        cachedInputTokens: 800,
-        inputTokenDetails: { cacheWriteTokens: 200 },
       },
     });
 
@@ -57,6 +76,41 @@ describe("accumulateTurnUsage", () => {
       outputTokens: 50,
       cacheReadTokens: 800,
       cacheWriteTokens: 200,
+      costUsd: 0,
+      sawCost: false,
+      session: {
+        cacheReadTokens: 800,
+        cacheWriteTokens: 200,
+        costUsd: 0,
+        inputTokens: 1000,
+        outputTokens: 50,
+        sawCost: false,
+      },
+    });
+  });
+
+  it("accumulates gateway cost from normalized usage", () => {
+    const next = accumulateTurnUsage({
+      previous: undefined,
+      turnId: "turn_0",
+      usage: {
+        costUsd: 0.0123,
+      },
+    });
+
+    expect(next).toEqual({
+      turnId: "turn_0",
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0123,
+      sawCost: true,
+      session: {
+        ...ZERO_SESSION_USAGE,
+        costUsd: 0.0123,
+        sawCost: true,
+      },
     });
   });
 
@@ -67,15 +121,26 @@ describe("accumulateTurnUsage", () => {
       outputTokens: 50,
       cacheReadTokens: 8,
       cacheWriteTokens: 5,
+      costUsd: 0.01,
+      sawCost: true,
+      session: {
+        cacheReadTokens: 8,
+        cacheWriteTokens: 5,
+        costUsd: 0.01,
+        inputTokens: 100,
+        outputTokens: 50,
+        sawCost: true,
+      },
     };
     const next = accumulateTurnUsage({
       previous,
       turnId: "turn_0",
       usage: {
+        cacheReadTokens: 4,
+        cacheWriteTokens: 3,
+        costUsd: 0.02,
         inputTokens: 12,
         outputTokens: 7,
-        cachedInputTokens: 4,
-        inputTokenDetails: { cacheWriteTokens: 3 },
       },
     });
 
@@ -85,16 +150,36 @@ describe("accumulateTurnUsage", () => {
       outputTokens: 57,
       cacheReadTokens: 12,
       cacheWriteTokens: 8,
+      costUsd: 0.03,
+      sawCost: true,
+      session: {
+        cacheReadTokens: 12,
+        cacheWriteTokens: 8,
+        costUsd: 0.03,
+        inputTokens: 112,
+        outputTokens: 57,
+        sawCost: true,
+      },
     });
   });
 
-  it("discards the previous totals when the turn id changes", () => {
+  it("resets turn totals and keeps session totals when the turn id changes", () => {
     const previous = {
       turnId: "turn_0",
       inputTokens: 100,
       outputTokens: 50,
       cacheReadTokens: 8,
       cacheWriteTokens: 5,
+      costUsd: 0.01,
+      sawCost: true,
+      session: {
+        cacheReadTokens: 80,
+        cacheWriteTokens: 50,
+        costUsd: 0.05,
+        inputTokens: 1000,
+        outputTokens: 500,
+        sawCost: true,
+      },
     };
     const next = accumulateTurnUsage({
       previous,
@@ -108,6 +193,16 @@ describe("accumulateTurnUsage", () => {
       outputTokens: 5,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      costUsd: 0,
+      sawCost: false,
+      session: {
+        cacheReadTokens: 80,
+        cacheWriteTokens: 50,
+        costUsd: 0.05,
+        inputTokens: 1020,
+        outputTokens: 505,
+        sawCost: true,
+      },
     });
   });
 
@@ -124,6 +219,9 @@ describe("accumulateTurnUsage", () => {
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      costUsd: 0,
+      sawCost: false,
+      session: ZERO_SESSION_USAGE,
     });
   });
 });
@@ -136,6 +234,13 @@ describe("session state round-trip", () => {
       outputTokens: 1,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      costUsd: 0,
+      sawCost: false,
+      session: {
+        ...ZERO_SESSION_USAGE,
+        inputTokens: 5,
+        outputTokens: 1,
+      },
     });
 
     expect(getTurnUsageState(seeded.state)).toEqual({
@@ -144,6 +249,13 @@ describe("session state round-trip", () => {
       outputTokens: 1,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      costUsd: 0,
+      sawCost: false,
+      session: {
+        ...ZERO_SESSION_USAGE,
+        inputTokens: 5,
+        outputTokens: 1,
+      },
     });
   });
 
@@ -159,8 +271,55 @@ describe("session state round-trip", () => {
       outputTokens: 1,
       cacheReadTokens: 1,
       cacheWriteTokens: 0,
+      costUsd: 0,
+      sawCost: false,
+      session: {
+        ...ZERO_SESSION_USAGE,
+        cacheReadTokens: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+      },
     });
 
     expect(seeded.state).toMatchObject({ other: "keep me" });
+  });
+});
+
+describe("session token limits", () => {
+  it("reads zero session usage before token state exists", () => {
+    expect(getSessionTokenUsage(makeSession())).toEqual(ZERO_SESSION_USAGE);
+  });
+
+  it.each([
+    {
+      expected: { kind: "input", limit: 10, usedTokens: 10 },
+      limits: { maxInputTokensPerSession: 10 },
+    },
+    {
+      expected: { kind: "output", limit: 3, usedTokens: 3 },
+      limits: { maxOutputTokensPerSession: 3 },
+    },
+  ])("reports the first exhausted $expected.kind limit", (testCase) => {
+    const session = setTurnUsageState(makeSession(), {
+      turnId: "turn_0",
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
+      inputTokens: 10,
+      outputTokens: 3,
+      sawCost: false,
+      session: {
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+        inputTokens: 10,
+        outputTokens: 3,
+        sawCost: false,
+      },
+    });
+
+    expect(getSessionTokenLimitViolation({ ...session, limits: testCase.limits })).toEqual(
+      testCase.expected,
+    );
   });
 });

@@ -502,7 +502,7 @@ describe("createApplicationNitro", () => {
             externalDependencies: ["subagent-external", "sharp"],
           },
           model: {
-            id: "anthropic/claude-sonnet-4.6",
+            id: "anthropic/claude-sonnet-5",
             routing: { kind: "gateway", target: "anthropic" },
           },
           name: "investigator",
@@ -575,6 +575,29 @@ describe("createApplicationNitro", () => {
     );
     expect(workflowPlugins).toEqual(
       expect.arrayContaining([expect.stringContaining("workflow-sandbox-runtime-plugin.ts")]),
+    );
+  });
+
+  it("includes the sandbox shutdown plugin only for production builds", async () => {
+    const productionNitroStub = createNitroStub();
+    const devNitroStub = createNitroStub();
+    createNitroMock.mockResolvedValueOnce(productionNitroStub.nitro);
+    createNitroMock.mockResolvedValueOnce(devNitroStub.nitro);
+
+    const { createApplicationNitro } =
+      await import("#internal/nitro/host/create-application-nitro.js");
+
+    await createApplicationNitro(createPreparedHost(), false);
+    await createApplicationNitro(createPreparedHost(), true);
+
+    const productionPlugins = createNitroMock.mock.calls[0]?.[0].plugins as string[];
+    const devPlugins = createNitroMock.mock.calls[1]?.[0].plugins as string[];
+
+    expect(productionPlugins).toEqual(
+      expect.arrayContaining([expect.stringContaining("sandbox-shutdown-plugin.ts")]),
+    );
+    expect(devPlugins).not.toEqual(
+      expect.arrayContaining([expect.stringContaining("sandbox-shutdown-plugin.ts")]),
     );
   });
 
